@@ -165,6 +165,17 @@ opens, `onFailure` when it can't be opened (`api_key_not_configured`,
 `not_authenticated` or a connection error). Reconnects don't call them again. Logout
 closes all sockets.
 
+`connectThreadsWebSocket` also takes `extraQuery`, query parameters added to the socket
+URL on every (re)connect (`X-Api-Key` and `Authorization` stay the SDK's own):
+
+```kotlin
+sdk.connectThreadsWebSocket(
+    threadUUID = uuid,
+    extraQuery = mapOf("include_kinds" to "call"),
+    onMessage = { message -> /* ... */ }
+)
+```
+
 ## Session storage and backups
 
 The SDK stores session tokens only in encrypted storage (`FleetFlow.secure.xml`,
@@ -245,6 +256,160 @@ Platform-idiomatic differences:
 Android also has `connectVehicleWebSocket` / `disconnectVehicleWebSocket` /
 `writeVehicleStream` aliases for the realtime socket. iOS also has
 `loginWithApple()` as a shortcut for `login(with: .apple)`.
+
+## Optional products: threads, threads UI and articles
+
+Support conversations and help-centre articles ship as separate artifacts, so apps that
+don't use them don't link them. They have the same version as the core SDK:
+
+```kotlin
+dependencies {
+    implementation("io.fleetflow:fleetflow-android-sdk:{VERSION}")
+    // Models, stores, REST and the realtime socket for threads (no UI).
+    implementation("io.fleetflow:fleetflow-android-threads:{VERSION}")
+    // Jetpack Compose components for threads (brings threads and articles along).
+    implementation("io.fleetflow:fleetflow-android-threads-ui:{VERSION}")
+    // Help-centre articles: models, fetching and a Compose block renderer.
+    implementation("io.fleetflow:fleetflow-android-articles:{VERSION}")
+}
+```
+
+The core SDK has no Compose dependency; `threads-ui` and `articles` use Compose 1.7 or later.
+The SDK ships components, not screens: apps compose their own list, thread and welcome screens.
+
+### Threads (`fleetflow-android-threads`)
+
+Package `com.fleetflow.sdk.threads`. Every request and the socket ask for call logs
+(`include_kinds=call`).
+
+- `FFThreadListStore(sdk)`: `state: StateFlow<FFThreadListState>` (`threads` sorted by last
+  activity, `isLoading`, `error`, `hasLoaded`); `load()`, `refresh()`, `delete(uuid)`.
+- `FFThreadStore(sdk, threadUUID)`: one conversation; `null` starts a new one (the server
+  creates it with the first message and `state.threadUUID` is set). `state: StateFlow<FFThreadState>`
+  has `messages` (oldest first, including messages being sent and the assistant reply being
+  streamed), `visibleMessages`, `displayTitle`, `thread`, `isAssistantTyping`, `assistantName`,
+  `isAgentTyping`, `vehicleSelection`, `connection`, `isEmptyConversation` (show your welcome
+  view only then).
+  - `start()` / `stop()` / `dispose()`, `load()`
+  - `send(text, attachments)` (optimistic, `client_message_id`; failed messages show
+    `FFThreadMessageSendState.Failed`), `retry(messageId)`, `discard(messageId)`
+  - `composerTextChanged(text)` reports typing, `selectVehicle(uuid)`, `close()`
+  - `recordingURL(call, FFCallRecordingSource.Voicemail | Recording(index))`: signed mp3 link
+- Models: `FFThread`, `FFThreadStatus`, `FFThreadMessage` (`role`, `kind`, `text`, `sender`,
+  `attachments`, `call`, `sendState`), `FFThreadAttachment`, `FFCallLog` (voicemail, recordings,
+  transcript). Decoding is lenient: unknown roles, kinds and statuses decode as `Unknown(raw)`.
+- `FFThreadReducer.reduce(state, FFThreadEvent.parse(json))` is the pure event reducer the store
+  uses; `FFThreadText` has `stripCitations`, `previewText`, `htmlToPlainText` and the call titles.
+- `FFOutgoingAttachments.fromUri(context, uri)` reads a picked file (photos are re-encoded as JPEG).
+
+```kotlin
+val store = FFThreadStore(sdk, threadUUID = null)
+store.start()
+store.send("My brakes squeak")
+// later
+store.dispose()
+```
+
+### Threads UI (`fleetflow-android-threads-ui`)
+
+Package `com.fleetflow.sdk.threads.ui`. Components: `FFThreadMessageRow`, `FFMessageBubble`,
+`FFAttachmentGrid` / `FFAttachmentView`, `FFArticleCard`, `FFFileAttachmentCard`, `FFImagePreview`,
+`FFCallLogCard`, `FFAudioPlayerView`, `FFTypingIndicator`, `FFComposer`, `FFThreadRow`, and
+`rememberFFThreadStore(sdk, uuid)` (starts and disposes the store with the composition).
+Theme them with `LocalFFThreadsTheme provides FFThreadsTheme.dark(accent)` (defaults follow the
+system dark mode); `FFThreadsTheme.strings` overrides any string (built in: en, nl, de, fr, es) and
+`FFThreadsTheme.language` picks the language of the built-in strings for apps with their own language
+setting (`articleStrings` and `language` carry over to `articleTheme`).
+Provide `LocalFFFilePreviewer` to show downloaded file attachments in the app (for example an in-app PDF
+viewer); without one, or when it returns false, they open in a viewer app.
+Links to help-centre articles (`article:<uuid>` or any URL ending in `articles/<uuid>`) go to
+`onOpenArticle`, other links to an in-app browser tab unless you pass `onOpenURL`:
+
+```kotlin
+CompositionLocalProvider(
+    LocalFFThreadsTheme provides FFThreadsTheme.dark(),
+    LocalFFThreadLinkHandler provides FFThreadLinkHandler(onOpenArticle = { uuid -> openArticle(uuid) })
+) {
+    val store = rememberFFThreadStore(sdk, threadUUID)
+    val state by store.state.collectAsState()
+    var text by remember { mutableStateOf("") }
+    Column {
+        LazyColumn(Modifier.weight(1f)) {
+            val messages = state.visibleMessages
+            items(messages.size) { index ->
+                FFThreadMessageRow(
+                    messages[index],
+                    recordingProvider = store,
+                    showsSenderName = ffStartsSenderRun(messages.getOrNull(index - 1), messages[index]),
+                    onRetry = { store.retry(it.id) }
+                )
+            }
+            if (state.isAssistantTyping) item { FFTypingIndicator(label = state.assistantName) }
+        }
+        FFComposer(
+            value = text,
+            onValueChange = { text = it; store.composerTextChanged(it) },
+            onSend = { store.send(text); text = "" }
+        )
+    }
+}
+```
+
+File attachments are downloaded to the cache and opened through a `FileProvider` the module
+declares (`${applicationId}.fleetflow.threads.fileprovider`); nothing to add to your manifest.
+
+### Articles (`fleetflow-android-articles`)
+
+Package `com.fleetflow.sdk.articles`. `FFArticleStore(sdk)` (`anonymous = true` for apps without a
+signed-in customer) has `article(uuid)`, `collections()`, `collection(uuid)`, `search(query)` and
+`submitReview(uuid, stars)`. `FFArticle.blocks(language)` picks the content in the language, then
+English, then the first one. `FFArticleContentView(article)` renders the blocks (label, markdown
+text, image, YouTube and direct video, file, divider) with `LocalFFArticlesTheme` (its `strings` and
+`language` work like the threads theme's); put it in your own scrolling screen. `rememberFFArticle(store, uuid)` loads one. `FFMarkdownText` and
+`LocalFFLinkHandler` (the same handler as `LocalFFThreadLinkHandler`) are shared with threads UI.
+
+```kotlin
+when (val state = rememberFFArticle(articleStore, uuid)) {
+    is FFArticleLoadState.Loaded -> FFArticleContentView(state.article, Modifier.verticalScroll(rememberScrollState()))
+    is FFArticleLoadState.Failed -> Text(state.message.orEmpty())
+    FFArticleLoadState.Loading -> CircularProgressIndicator()
+}
+```
+
+### Using a local SDK checkout
+
+Publish every module to the folder `build/repo` and put it first in the app's repositories:
+
+```bash
+cd packages/android-sdk
+./gradlew publishAllPublicationsToLocalSdkRepository   # or publishToMavenLocal for ~/.m2
+```
+
+```kotlin
+// settings.gradle.kts of the app
+dependencyResolutionManagement {
+    repositories {
+        maven { url = uri("/path/to/FleetFlow/packages/android-sdk/build/repo") } // or mavenLocal()
+        google()
+        mavenCentral()
+    }
+}
+```
+
+The local artifacts use the version in `VERSION`, so they shadow the published version of the
+same number. Apps on the same Android Gradle Plugin version as the SDK can instead include the
+build (the module names differ from the artifact names, so substitute them explicitly):
+
+```kotlin
+includeBuild("/path/to/FleetFlow/packages/android-sdk") {
+    dependencySubstitution {
+        substitute(module("io.fleetflow:fleetflow-android-sdk")).using(project(":"))
+        substitute(module("io.fleetflow:fleetflow-android-threads")).using(project(":threads"))
+        substitute(module("io.fleetflow:fleetflow-android-threads-ui")).using(project(":threads-ui"))
+        substitute(module("io.fleetflow:fleetflow-android-articles")).using(project(":articles"))
+    }
+}
+```
 
 ## Full documentation
 
