@@ -257,9 +257,9 @@ Android also has `connectVehicleWebSocket` / `disconnectVehicleWebSocket` /
 `writeVehicleStream` aliases for the realtime socket. iOS also has
 `loginWithApple()` as a shortcut for `login(with: .apple)`.
 
-## Optional products: threads, threads UI and articles
+## Optional products: threads, threads UI, articles and rides
 
-Support conversations and help-centre articles ship as separate artifacts, so apps that
+Support conversations, help-centre articles and ride recording ship as separate artifacts, so apps that
 don't use them don't link them. They have the same version as the core SDK:
 
 ```kotlin
@@ -271,6 +271,8 @@ dependencies {
     implementation("io.fleetflow:fleetflow-android-threads-ui:{VERSION}")
     // Help-centre articles: models, fetching and a Compose block renderer.
     implementation("io.fleetflow:fleetflow-android-articles:{VERSION}")
+    // Ride recording (brings Google Play services location along).
+    implementation("io.fleetflow:fleetflow-android-rides:{VERSION}")
 }
 ```
 
@@ -376,6 +378,62 @@ when (val state = rememberFFArticle(articleStore, uuid)) {
 }
 ```
 
+### Rides (`fleetflow-android-rides`)
+
+Package `com.fleetflow.sdk.rides`. `FFRideRecorder.shared(context)` records the rides of a signed-in
+customer on one of their vehicles. It decides when to collect (movement, cycling activity, a
+connected bike reporting speed), uploads location, speed, battery and bike readings over the
+realtime socket and tells the server when a ride starts and ends. It is a recorder: the server makes
+the final cut of every ride from the uploaded samples, so the rides you read back from
+`vehicles/{uuid}/rides` are the truth and can differ from the live values (start and end time,
+distance, a ride split in two or dropped).
+
+- `start(vehicleUUID)`: record rides for this vehicle automatically. Call it from
+  `Application.onCreate` (so recording resumes when Android wakes the app in the background), when
+  the app comes to the foreground, when the vehicle changes and after a permission was granted. It
+  also ends a ride an earlier process left open. `stop()` when the customer signs out or withdraws
+  consent.
+- `state: StateFlow<FFRideRecorderState>`: `phase` (`Idle`, `Candidate`, `Recording`, `Ending`),
+  `isRecording`, `vehicleUUID`, `rideUUID`, `startedAt`, `distanceMeters`, `speedKmh`,
+  `isExplicitRide`, `missingPermissions`, `lastError`. Live and provisional.
+- `beginRide(vehicleUUID)` starts a ride at once (the rider pressed start, navigation began);
+  `stopExplicitRide()` ends it; `endRide()` ends whatever is being recorded.
+- A bike connected over Bluetooth: `bikeConnected(vehicleUUID)`, `bikeDisconnected(vehicleUUID)`,
+  `recordBikeSpeed(kmh)`, `recordBattery(percent)`, `recordOdometer(meters)`,
+  `recordBikeTelemetry(field, value)` (`ride_telemetry` field names such as `cadence`), and
+  `bikeIsNearby()` every few seconds while connected.
+- `rideEndedElsewhere(vehicleUUID, rideUUID)` when your app ended a ride through the API itself.
+  `isRecordingRide(vehicleUUID, rideUUID)` says whether this phone is recording that ride.
+- `listener: FFRideRecorderListener` (every method optional): `rideStarted`, `rideEnded(FFRecordedRide)`,
+  `foregroundServiceNeeded(needed)`, `locationRecorded`, `placeAnchors()` (places such as home and
+  work, used to notice a departure and to end a ride at the place; call `placeAnchorsChanged()` when
+  they change), `breadcrumb` and `error` for your diagnostics.
+
+```kotlin
+val rides = FFRideRecorder.shared(context)
+rides.listener = object : FFRideRecorderListener {
+    override fun foregroundServiceNeeded(needed: Boolean) {
+        if (needed) RideService.start(context) else RideService.stop(context)
+    }
+    override fun rideEnded(ride: FFRecordedRide) { /* refresh the ride list */ }
+}
+rides.start(vehicleUUID)
+```
+
+Consent, permissions and notifications are the app's. The recorder never shows UI:
+
+- Start it only for a customer who agreed to ride recording.
+- Declare and request `ACCESS_FINE_LOCATION`, `ACCESS_BACKGROUND_LOCATION` and `ACTIVITY_RECOGNITION`
+  (`FFRideRecorder.requiredPermissions`), then call `start` again. Without location nothing is
+  recorded; without background location and activity recognition rides are only noticed while the
+  app is open or a bike is connected. `state.missingPermissions` says which are missing.
+- Recording in the background needs a foreground service of type `location`, which the SDK does not
+  ship because its notification is yours. Declare one (`FOREGROUND_SERVICE` and
+  `FOREGROUND_SERVICE_LOCATION` permissions, `android:foregroundServiceType="location"`), and start
+  and stop it from `foregroundServiceNeeded`.
+- The module's manifest adds one non-exported receiver (`FFRideRecorderReceiver`) for location,
+  activity and geofence events; nothing to add for it.
+
 ### Using a local SDK checkout
 
 Publish every module to the folder `build/repo` and put it first in the app's repositories:
@@ -407,6 +465,7 @@ includeBuild("/path/to/FleetFlow/packages/android-sdk") {
         substitute(module("io.fleetflow:fleetflow-android-threads")).using(project(":threads"))
         substitute(module("io.fleetflow:fleetflow-android-threads-ui")).using(project(":threads-ui"))
         substitute(module("io.fleetflow:fleetflow-android-articles")).using(project(":articles"))
+        substitute(module("io.fleetflow:fleetflow-android-rides")).using(project(":rides"))
     }
 }
 ```
