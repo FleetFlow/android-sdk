@@ -420,6 +420,10 @@ rides.listener = object : FFRideRecorderListener {
 rides.start(vehicleUUID)
 ```
 
+While the rider stands still the recorder uploads one location and speed every 10 seconds instead of
+every fix (a moving fix, at 3 km/h or 10 m from the last uploaded one, is always uploaded), and a
+bike reading that repeats (speed 0, the same battery level) is not uploaded each time.
+
 With no bike connected, a ride is not started while Android's activity recognition says the rider is
 walking or running (or in a car); cycling does not have to be recognised. The server can still mark a
 ride recorded without a bike connection as `confirmation: "unconfirmed"` for the app to ask about.
