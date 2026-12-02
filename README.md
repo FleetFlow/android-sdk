@@ -420,6 +420,10 @@ rides.listener = object : FFRideRecorderListener {
 rides.start(vehicleUUID)
 ```
 
+With no bike connected, a ride is not started while Android's activity recognition says the rider is
+walking or running (or in a car); cycling does not have to be recognised. The server can still mark a
+ride recorded without a bike connection as `confirmation: "unconfirmed"` for the app to ask about.
+
 Consent, permissions and notifications are the app's. The recorder never shows UI:
 
 - Start it only for a customer who agreed to ride recording.
