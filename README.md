@@ -478,6 +478,26 @@ includeBuild("/path/to/FleetFlow/packages/android-sdk") {
 }
 ```
 
+## Analytics
+
+Shows the app's users on the Analytics page (Live View) in FleetFlow: who is in the app right now, where they are
+(from their IP address, which isn't stored), which screens they look at and how far they get towards a purchase. No
+signed-in customer is needed; the app is added to the organization's analytics on its first session.
+
+```kotlin
+val fleetFlow = FleetFlow.shared(context)
+fleetFlow.enableAnalytics()   // once, after configure(); remembered on the next launch
+
+fleetFlow.trackScreen("Vehicle")
+fleetFlow.trackEvent("add_to_cart", mapOf("product" to "Battery 500"))
+fleetFlow.trackEvent("begin_checkout")
+fleetFlow.trackEvent("purchase", mapOf("order" to "1042"))
+```
+
+A session starts when the app comes to the foreground, stays live with a heartbeat every 30 seconds and ends when it
+goes to the background (coming back within 30 minutes continues it). `add_to_cart`, `begin_checkout` and `purchase`
+show under Customer behavior. `disableAnalytics()` stops it.
+
 ## Full documentation
 
 Start with the official docs at the **Android SDK** tab:
