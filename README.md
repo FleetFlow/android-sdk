@@ -357,6 +357,21 @@ CompositionLocalProvider(
 }
 ```
 
+**Animated conversations with a custom composer**
+
+Keep one `val motion = remember(store) { FFThreadComposerMotion() }` per conversation.
+Use `FFThreadMessageList(state, store, motion, Modifier.weight(1f))` in place of the lazy
+column above. Put the outer column in a `Box` with `FFThreadSendOverlay(motion)` as its last child.
+Report the text field and attachment strip bounds in window coordinates to `motion.textFrame`
+and `motion.photoStrip`. Pass the ID returned by `store.send` and the trimmed message to
+`motion.sentText(id, text)` for text-only sends.
+
+Enable `stackPhotos` on `FFThreadsTheme` for swipeable multi-photo messages. Mixed attachments
+and failed sends keep the grid. For a separate upload request, set `motion.postingPhotosID`
+to the message's client ID before posting. On success call `motion.sentPhotos` with that ID
+and small thumbnails before clearing the strip. Clear the pending ID on failure. Set
+`animateMessages` to false to disable message transitions.
+
 File attachments are downloaded to the cache and opened through a `FileProvider` the module
 declares (`${applicationId}.fleetflow.threads.fileprovider`); nothing to add to your manifest.
 
