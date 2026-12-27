@@ -518,3 +518,23 @@ show under Customer behavior. `disableAnalytics()` stops it.
 Start with the official docs at the **Android SDK** tab:
 
 - https://account.fleetflow.io/developer/docs?sdk=android
+
+## Model combination images
+
+Use a signed-in customer token and the same tenant's API key to resolve an active catalog image.
+Organization requests require the corresponding model image permissions.
+Each combination specifies a configuration UUID and a complete map of option group keys to value UUIDs.
+
+```kotlin
+val query = mapOf("configuration" to "pro", "options" to mapOf("color" to "red"))
+val preview = sdk.customer("v5").path("models", modelUuid, "image").get(query)
+val images = sdk.organization("v1").path("models", modelUuid, "images")
+val rows = images.get(mapOf("configuration_uuid" to configurationUuid, "missing" to true))
+val combinations = listOf(mapOf(
+    "model_configuration_uuid" to configurationUuid,
+    "selected_option_values" to mapOf("color" to redValueUuid)
+))
+images.postMultipart(jpeg, mapOf("combinations" to org.json.JSONArray(combinations).toString()))
+images.post(mapOf("source_configuration_uuid" to configurationUuid, "model_configuration_uuid" to targetUuid))
+images.delete(mapOf("combinations" to combinations))
+```
